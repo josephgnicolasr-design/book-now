@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { logger } from "@/lib/logger";
 import { sendBookingEmailNotification, type BookingPayload } from "@/lib/email";
-import { sendBookingSmsNotification } from "@/lib/sms";
 
 const REQUIRED_FIELDS: (keyof BookingPayload)[] = [
   "fullName",
@@ -41,7 +40,6 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  // ── Required field presence check ────────────────────
   const missing = REQUIRED_FIELDS.filter(
     (field) => !body[field] || String(body[field]).trim() === ""
   );
@@ -63,7 +61,6 @@ export async function POST(request: NextRequest) {
     message:       body.message ? String(body.message).trim() : undefined,
   };
 
-  // ── Format validation ─────────────────────────────────
   if (!validateEmail(payload.email)) {
     return NextResponse.json(
       { success: false, error: "Invalid email address" },
@@ -78,57 +75,37 @@ export async function POST(request: NextRequest) {
   }
   if (!validateDate(payload.preferredDate)) {
     return NextResponse.json(
-      { success: false, error: "Invalid date format – expected YYYY-MM-DD" },
+      { success: false, error: "Invalid date – expected YYYY-MM-DD" },
       { status: 422 }
     );
   }
   if (!validateTime(payload.preferredTime)) {
     return NextResponse.json(
-      { success: false, error: "Invalid time format – expected HH:MM" },
+      { success: false, error: "Invalid time – expected HH:MM" },
       { status: 422 }
     );
   }
 
   logger.info("New booking received", {
-    service:  payload.serviceType,
-    name:     payload.fullName,
-    date:     payload.preferredDate,
-    time:     payload.preferredTime,
+    service: payload.serviceType,
+    name:    payload.fullName,
+    date:    payload.preferredDate,
+    time:    payload.preferredTime,
   });
 
-  // ── Send notifications (parallel, non-blocking on partial failure) ────
-  const results = await Promise.allSettled([
-    sendBookingEmailNotification(payload),
-    sendBookingSmsNotification(payload),
-  ]);
-
-  const emailResult = results[0];
-  const smsResult   = results[1];
-
-  if (emailResult.status === "rejected") {
-    logger.error("Email notification failed", emailResult.reason);
+  try {
+    await sendBookingEmailNotification(payload);
+  } catch (err) {
+    logger.error("Email notification failed", err);
+    // Still return success — booking was received even if email failed
   }
-  if (smsResult.status === "rejected") {
-    logger.error("SMS notification failed", smsResult.reason);
-  }
-
-  const notificationErrors: string[] = [];
-  if (emailResult.status === "rejected") notificationErrors.push("email");
-  if (smsResult.status   === "rejected") notificationErrors.push("sms");
 
   return NextResponse.json(
-    {
-      success: true,
-      message: "Booking received successfully",
-      ...(notificationErrors.length > 0 && {
-        warnings: `Notification delivery issues: ${notificationErrors.join(", ")}`,
-      }),
-    },
+    { success: true, message: "Booking received successfully" },
     { status: 200 }
   );
 }
 
-// Reject non-POST methods
 export async function GET() {
   return NextResponse.json({ error: "Method not allowed" }, { status: 405 });
 }
